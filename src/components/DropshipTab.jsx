@@ -71,13 +71,75 @@ const REDACT_WIDTH_FRAC = 0.5
 // code to the right is human-readable only).
 const FEDEX_SKU_BAND = { x0: 142, x1: 305, top: 112, bottom: 132 }
 
-// Per-label format choices for the combine step.
+// Per-label format choices — auto-detection picks one on upload; the dropdown
+// is the correction for the rare wrong guess.
 const LABEL_FORMATS = [
-  { value: 'auto', label: 'Auto' },
   { value: 'walmart', label: 'UPS label' },
   { value: 'fedex', label: 'FedEx label' },
   { value: 'upscom', label: 'UPS.com print' },
 ]
+
+// Auto-detect UPS vs FedEx on portrait label pages by reading the embedded
+// label JPEG and scanning for the carrier's structural signature: UPS thermal
+// labels always carry thick solid black divider bars (the bands around the
+// service name); FedEx labels only use hairline rules. Returns 'walmart',
+// 'fedex', or null when the page can't be classified (odd format/encoding).
+const detectPortraitCarrier = async (bytes) => {
+  try {
+    const doc = await PDFDocument.load(bytes)
+    const pg = doc.getPage(0)
+    const { width, height } = pg.getSize()
+    if (!(width < height && height > 750 && height < 820)) return null
+    const res = pg.node.Resources()
+    if (!res) return null
+    const xraw = res.get(PDFName.of('XObject'))
+    const xdict = xraw && doc.context.lookup(xraw)
+    if (!xdict || !xdict.entries) return null
+    let jpeg = null
+    for (const [, vRaw] of xdict.entries()) {
+      const v = doc.context.lookup(vRaw)
+      if (!v || !v.dict || !v.contents) continue
+      const subtype = v.dict.get(PDFName.of('Subtype'))
+      const filter = v.dict.get(PDFName.of('Filter'))
+      if (String(subtype) === '/Image' && String(filter).includes('DCTDecode')) { jpeg = v.contents; break }
+    }
+    if (!jpeg) return null
+    // Decode the JPEG and scan a downscaled grayscale copy for solid bands.
+    const blobUrl = URL.createObjectURL(new Blob([jpeg], { type: 'image/jpeg' }))
+    try {
+      const img = await new Promise((resolve, reject) => {
+        const im = new window.Image()
+        im.onload = () => resolve(im)
+        im.onerror = reject
+        im.src = blobUrl
+      })
+      const H = 600
+      const W = Math.max(50, Math.round(img.naturalWidth * (H / img.naturalHeight)))
+      const c = document.createElement('canvas')
+      c.width = W; c.height = H
+      const ctx = c.getContext('2d')
+      ctx.drawImage(img, 0, 0, W, H)
+      const d = ctx.getImageData(0, 0, W, H).data
+      let run = 0
+      for (let y = 0; y < H; y++) {
+        let dark = 0
+        for (let x = 0; x < W; x++) {
+          const i = (y * W + x) * 4
+          if ((d[i] + d[i + 1] + d[i + 2]) / 3 < 100) dark++
+        }
+        if (dark / W > 0.85) {
+          run++
+          if (run >= 4) return 'walmart'   // thick solid band -> UPS
+        } else {
+          run = 0
+        }
+      }
+      return 'fedex'                        // portrait label, no thick band -> FedEx
+    } finally {
+      URL.revokeObjectURL(blobUrl)
+    }
+  } catch { return null }
+}
 
 // Copy text with a textarea fallback for non-secure contexts (packaged file://).
 const copyText = async (text) => {
@@ -183,8 +245,15 @@ export default function DropshipTab({ addToast }) {
         if (seen.has(sig)) { dups.push(f.name); continue }   // duplicate — skip
         seen.add(sig)
         let pages = 0
-        try { pages = (await PDFDocument.load(bytes)).getPageCount() } catch { /* keep 0 */ }
-        loaded.push({ id: did++, name: f.name, bytes, pages, last4: '', sku: '', qty: '1', format: 'auto', extras: [], sig })
+        let fallbackFmt = 'walmart'
+        try {
+          const d = await PDFDocument.load(bytes)
+          pages = d.getPageCount()
+          const { width, height } = d.getPage(0).getSize()
+          fallbackFmt = width > height ? 'upscom' : 'walmart'
+        } catch { /* keep defaults */ }
+        const detected = await detectPortraitCarrier(bytes)
+        loaded.push({ id: did++, name: f.name, bytes, pages, last4: '', sku: '', qty: '1', format: detected || fallbackFmt, extras: [], sig })
       }
       if (loaded.length) setItems(prev => [...prev, ...loaded])
       if (dups.length) {
@@ -475,9 +544,9 @@ export default function DropshipTab({ addToast }) {
                     </td>
                     <td className="px-3 py-1.5">
                       <select
-                        value={it.format || 'auto'}
+                        value={it.format || 'walmart'}
                         onChange={e => setField(it.id, 'format', e.target.value)}
-                        title="Label format — controls where the SKU is censored/stamped"
+                        title="Auto-detected label type — change it if the guess is wrong"
                         className="w-full border border-gray-300 rounded px-2 py-1 text-sm bg-white text-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
                       >
                         {LABEL_FORMATS.map(f => <option key={f.value} value={f.value}>{f.label}</option>)}
@@ -495,20 +564,22 @@ export default function DropshipTab({ addToast }) {
                       />
                     </td>
                     <td className="px-3 py-1.5">
-                      <input
-                        type="text"
-                        value={it.sku}
-                        onChange={e => setField(it.id, 'sku', e.target.value)}
-                        placeholder="e.g. S26-ULTRA-512GB-BLACK"
-                        className="w-full border border-gray-300 rounded px-2 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                      />
-                      <button
-                        onClick={() => addExtra(it.id)}
-                        className="text-xs text-blue-600 hover:text-blue-800 font-medium mt-0.5"
-                        title="This box ships more than one product — add another SKU line"
-                      >
-                        + add SKU
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={it.sku}
+                          onChange={e => setField(it.id, 'sku', e.target.value)}
+                          placeholder="e.g. S26-ULTRA-512GB-BLACK"
+                          className="w-full border border-gray-300 rounded px-2 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        />
+                        <button
+                          onClick={() => addExtra(it.id)}
+                          className="shrink-0 w-6 h-6 flex items-center justify-center rounded border border-gray-300 text-blue-600 hover:bg-blue-50 hover:border-blue-400 transition font-bold leading-none"
+                          title="This box ships more than one product — add another SKU line"
+                        >
+                          +
+                        </button>
+                      </div>
                     </td>
                     <td className="px-3 py-1.5">
                       <input
