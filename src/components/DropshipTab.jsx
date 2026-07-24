@@ -456,6 +456,7 @@ export default function DropshipTab({ addToast }) {
                 <tr className="bg-gray-100 text-gray-600 uppercase text-xs tracking-wider">
                   <th className="px-3 py-2 text-left w-10">#</th>
                   <th className="px-3 py-2 text-left">Label file</th>
+                  <th className="px-3 py-2 text-left w-36">Type</th>
                   <th className="px-3 py-2 text-left w-28">Last 4</th>
                   <th className="px-3 py-2 text-left">SKU</th>
                   <th className="px-3 py-2 text-left w-20">Qty</th>
@@ -470,17 +471,17 @@ export default function DropshipTab({ addToast }) {
                     <td className="px-3 py-1.5 text-gray-400 font-mono text-xs">{idx + 1}</td>
                     <td className="px-3 py-1.5 text-gray-700">
                       <span className="truncate block max-w-[220px]" title={it.name}>{it.name}</span>
-                      <div className="flex items-center gap-2">
-                        {it.pages > 1 && <span className="text-xs text-gray-400">{it.pages} pages</span>}
-                        <select
-                          value={it.format || 'auto'}
-                          onChange={e => setField(it.id, 'format', e.target.value)}
-                          title="Label format — controls where the SKU is censored/stamped"
-                          className="text-xs border border-gray-200 rounded px-1 py-0.5 text-gray-500 bg-white focus:outline-none"
-                        >
-                          {LABEL_FORMATS.map(f => <option key={f.value} value={f.value}>{f.label}</option>)}
-                        </select>
-                      </div>
+                      {it.pages > 1 && <span className="text-xs text-gray-400">{it.pages} pages</span>}
+                    </td>
+                    <td className="px-3 py-1.5">
+                      <select
+                        value={it.format || 'auto'}
+                        onChange={e => setField(it.id, 'format', e.target.value)}
+                        title="Label format — controls where the SKU is censored/stamped"
+                        className="w-full border border-gray-300 rounded px-2 py-1 text-sm bg-white text-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      >
+                        {LABEL_FORMATS.map(f => <option key={f.value} value={f.value}>{f.label}</option>)}
+                      </select>
                     </td>
                     <td className="px-3 py-1.5">
                       <input
@@ -550,8 +551,9 @@ export default function DropshipTab({ addToast }) {
                   {(it.extras || []).map(ex => (
                     <tr key={ex.id} className="bg-blue-50/40">
                       <td className="px-3 py-1" />
-                      <td className="px-3 py-1 text-right text-xs text-gray-400">also in this box ↳</td>
                       <td className="px-3 py-1" />
+                      <td className="px-3 py-1" />
+                      <td className="px-3 py-1 text-right text-xs text-gray-400 whitespace-nowrap">also in this box ↳</td>
                       <td className="px-3 py-1">
                         <input
                           type="text"
