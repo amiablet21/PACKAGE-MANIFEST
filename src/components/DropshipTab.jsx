@@ -65,6 +65,20 @@ const SKU_BANDS = [
 // Fraction of the page width the black box spans (from the left edge).
 const REDACT_WIDTH_FRAC = 0.5
 
+// FedEx portrait labels print the SKU at the top right of the label block
+// ("SKU#…", measured pt 145–285 × 115–129 on a real label). One thin box with
+// margin for longer SKUs; stops short of nothing scannable (the vertical form
+// code to the right is human-readable only).
+const FEDEX_SKU_BAND = { x0: 142, x1: 305, top: 112, bottom: 132 }
+
+// Per-label format choices for the combine step.
+const LABEL_FORMATS = [
+  { value: 'auto', label: 'Auto' },
+  { value: 'walmart', label: 'UPS label' },
+  { value: 'fedex', label: 'FedEx label' },
+  { value: 'upscom', label: 'UPS.com print' },
+]
+
 // Copy text with a textarea fallback for non-secure contexts (packaged file://).
 const copyText = async (text) => {
   try {
@@ -170,7 +184,7 @@ export default function DropshipTab({ addToast }) {
         seen.add(sig)
         let pages = 0
         try { pages = (await PDFDocument.load(bytes)).getPageCount() } catch { /* keep 0 */ }
-        loaded.push({ id: did++, name: f.name, bytes, pages, last4: '', sku: '', qty: '1', sig })
+        loaded.push({ id: did++, name: f.name, bytes, pages, last4: '', sku: '', qty: '1', format: 'auto', extras: [], sig })
       }
       if (loaded.length) setItems(prev => [...prev, ...loaded])
       if (dups.length) {
@@ -190,6 +204,22 @@ export default function DropshipTab({ addToast }) {
 
   const setField = (id, field, value) =>
     setItems(prev => prev.map(it => it.id === id ? { ...it, [field]: value } : it))
+
+  // Extra SKU lines on a label (a box holding more than one product).
+  const addExtra = (id) =>
+    setItems(prev => prev.map(it => it.id === id ? { ...it, extras: [...(it.extras || []), { id: did++, sku: '', qty: '1' }] } : it))
+  const setExtra = (id, exId, field, value) =>
+    setItems(prev => prev.map(it => it.id === id
+      ? { ...it, extras: (it.extras || []).map(ex => ex.id === exId ? { ...ex, [field]: value } : ex) }
+      : it))
+  const removeExtra = (id, exId) =>
+    setItems(prev => prev.map(it => it.id === id ? { ...it, extras: (it.extras || []).filter(ex => ex.id !== exId) } : it))
+
+  // All SKU entries on a label (primary + extras) that actually have a SKU typed.
+  const skuEntries = (it) => [
+    { sku: (it.sku || '').trim(), qty: (String(it.qty || '').trim()) || '1' },
+    ...(it.extras || []).map(ex => ({ sku: (ex.sku || '').trim(), qty: (String(ex.qty || '').trim()) || '1' })),
+  ].filter(e => e.sku)
 
   const remove = (id) => setItems(prev => prev.filter(it => it.id !== id))
 
@@ -222,33 +252,48 @@ export default function DropshipTab({ addToast }) {
         const pages = await merged.copyPages(src, src.getPageIndices())
         pages.forEach(p => {
           const { width, height } = p.getSize()
-          // Two known layouts (skip odd sizes rather than risk marking the wrong spot):
-          // - Walmart export: portrait Letter, label upright, has a Reference-SKU
-          //   line (redacted) and a bottom FreeText note (replaced by our stamp).
-          // - UPS.com direct print: landscape Letter, label rotated sideways in the
-          //   top-left, no Reference SKU anywhere (nothing to redact) — the SKU is
-          //   stamped in the blank space below the label.
-          const isWalmartPortrait = width < height && height > 750 && height < 820
+          // Known layouts (odd sizes stay untouched rather than risk marking the
+          // wrong spot):
+          // - UPS/Walmart export: portrait Letter, Reference-SKU line mid-page
+          //   (redacted) and a bottom FreeText note (replaced by our stamp).
+          // - FedEx export: portrait Letter, "SKU#…" printed at the TOP RIGHT of
+          //   the label block (censored) + the same bottom note/stamp.
+          // - UPS.com direct print: landscape, label sideways, no SKU anywhere —
+          //   just stamp below the label.
+          const isPortraitLetter = width < height && height > 750 && height < 820
           const isUpsLandscape = width > height && width > 750 && width < 820 && height > 580 && height < 640
-          if (hideSku && isWalmartPortrait) {
-            SKU_BANDS.forEach(b => {
-              p.drawRectangle({ x: 0, y: height - b.bottom, width: width * REDACT_WIDTH_FRAC, height: b.bottom - b.top, color: rgb(0, 0, 0) })
-            })
+          const fmt = (it.format && it.format !== 'auto')
+            ? it.format
+            : (isUpsLandscape ? 'upscom' : 'walmart')
+          if (hideSku && isPortraitLetter) {
+            if (fmt === 'walmart') {
+              SKU_BANDS.forEach(b => {
+                p.drawRectangle({ x: 0, y: height - b.bottom, width: width * REDACT_WIDTH_FRAC, height: b.bottom - b.top, color: rgb(0, 0, 0) })
+              })
+            } else if (fmt === 'fedex') {
+              const b = FEDEX_SKU_BAND
+              p.drawRectangle({ x: b.x0, y: height - b.bottom, width: b.x1 - b.x0, height: b.bottom - b.top, color: rgb(0, 0, 0) })
+            }
           }
           if (stampSku) {
-            const skuTxt = (it.sku || '').trim()
-            const q = (String(it.qty || '').trim()) || '1'
-            if (skuTxt) {
-              const unit = parseInt(q, 10) === 1 ? 'unit' : 'units'
-              const text = `${skuTxt}  -  ${q} ${unit}`
-              if (isWalmartPortrait) {
+            const entries = skuEntries(it)
+            const lines = entries.map(e => {
+              const unit = parseInt(e.qty, 10) === 1 ? 'unit' : 'units'
+              return `${e.sku}  -  ${e.qty} ${unit}`
+            })
+            if (lines.length) {
+              if (isPortraitLetter && (fmt === 'walmart' || fmt === 'fedex')) {
                 // Remove the label's existing bottom SKU note (a FreeText
-                // annotation) and stamp the typed SKU + qty in its place.
+                // annotation) and stamp the typed SKU(s) in its place, one per line.
                 p.node.delete(PDFName.of('Annots'))
-                p.drawText(text, { x: 27, y: height - 605, size: 16, font, color: rgb(0, 0, 0) })
+                lines.forEach((text, li) => {
+                  p.drawText(text, { x: 27, y: height - 605 - li * 22, size: 16, font, color: rgb(0, 0, 0) })
+                })
               } else if (isUpsLandscape) {
                 // Blank area under the sideways label (label ends ~305pt down).
-                p.drawText(text, { x: 40, y: height - 345, size: 16, font, color: rgb(0, 0, 0) })
+                lines.forEach((text, li) => {
+                  p.drawText(text, { x: 40, y: height - 345 - li * 22, size: 16, font, color: rgb(0, 0, 0) })
+                })
               }
             }
           }
@@ -279,14 +324,16 @@ export default function DropshipTab({ addToast }) {
   const skuTotals = useMemo(() => {
     const map = new Map()   // key: base.toUpperCase()  ->  { display, qty, count }
     items.forEach(it => {
-      const base = parseSku(it.sku).base
-      if (!base) return
-      const q = parseInt(String(it.qty), 10)
-      const qty = Number.isFinite(q) && q > 0 ? q : 1
-      const key = base.toUpperCase()
-      const cur = map.get(key)
-      if (cur) { cur.qty += qty; cur.count += 1 }
-      else map.set(key, { display: base, qty, count: 1 })
+      skuEntries(it).forEach(e => {
+        const base = parseSku(e.sku).base
+        if (!base) return
+        const q = parseInt(e.qty, 10)
+        const qty = Number.isFinite(q) && q > 0 ? q : 1
+        const key = base.toUpperCase()
+        const cur = map.get(key)
+        if (cur) { cur.qty += qty; cur.count += 1 }
+        else map.set(key, { display: base, qty, count: 1 })
+      })
     })
     return Array.from(map.values()).sort((a, b) => a.display.localeCompare(b.display))
   }, [items])
@@ -315,13 +362,15 @@ export default function DropshipTab({ addToast }) {
       addToast('Upload at least one label first', 'warning')
       return
     }
-    // Plain-text version (fallback / plain editors): label · SKU · qty.
+    // Plain-text version (fallback / plain editors): label · SKU(s) · qty.
+    // Labels holding several SKUs list them all, joined with " + ".
     const lines = items.map(it => {
       const last4 = (it.last4 || '').trim()
-      const sku = (it.sku || '').trim()
-      const qty = (String(it.qty || '').trim()) || '1'
-      const head = last4 ? `${last4} - ${sku}` : sku
-      return `${head} - ${qty}`
+      const entries = skuEntries(it)
+      const skuPart = entries.length
+        ? entries.map(e => `${e.sku} - ${e.qty}`).join('  +  ')
+        : (it.sku || '').trim()
+      return last4 ? `${last4} - ${skuPart}` : skuPart
     })
     let text = lines.join('\n')
     if (skuTotals.length) {
@@ -416,11 +465,22 @@ export default function DropshipTab({ addToast }) {
               </thead>
               <tbody>
                 {items.map((it, idx) => (
-                  <tr key={it.id} className="border-t border-gray-100 hover:bg-gray-50">
+                  <React.Fragment key={it.id}>
+                  <tr className="border-t border-gray-100 hover:bg-gray-50">
                     <td className="px-3 py-1.5 text-gray-400 font-mono text-xs">{idx + 1}</td>
                     <td className="px-3 py-1.5 text-gray-700">
                       <span className="truncate block max-w-[220px]" title={it.name}>{it.name}</span>
-                      {it.pages > 1 && <span className="text-xs text-gray-400">{it.pages} pages</span>}
+                      <div className="flex items-center gap-2">
+                        {it.pages > 1 && <span className="text-xs text-gray-400">{it.pages} pages</span>}
+                        <select
+                          value={it.format || 'auto'}
+                          onChange={e => setField(it.id, 'format', e.target.value)}
+                          title="Label format — controls where the SKU is censored/stamped"
+                          className="text-xs border border-gray-200 rounded px-1 py-0.5 text-gray-500 bg-white focus:outline-none"
+                        >
+                          {LABEL_FORMATS.map(f => <option key={f.value} value={f.value}>{f.label}</option>)}
+                        </select>
+                      </div>
                     </td>
                     <td className="px-3 py-1.5">
                       <input
@@ -441,6 +501,13 @@ export default function DropshipTab({ addToast }) {
                         placeholder="e.g. S26-ULTRA-512GB-BLACK"
                         className="w-full border border-gray-300 rounded px-2 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
                       />
+                      <button
+                        onClick={() => addExtra(it.id)}
+                        className="text-xs text-blue-600 hover:text-blue-800 font-medium mt-0.5"
+                        title="This box ships more than one product — add another SKU line"
+                      >
+                        + add SKU
+                      </button>
                     </td>
                     <td className="px-3 py-1.5">
                       <input
@@ -480,6 +547,43 @@ export default function DropshipTab({ addToast }) {
                       </button>
                     </td>
                   </tr>
+                  {(it.extras || []).map(ex => (
+                    <tr key={ex.id} className="bg-blue-50/40">
+                      <td className="px-3 py-1" />
+                      <td className="px-3 py-1 text-right text-xs text-gray-400">also in this box ↳</td>
+                      <td className="px-3 py-1" />
+                      <td className="px-3 py-1">
+                        <input
+                          type="text"
+                          value={ex.sku}
+                          onChange={e => setExtra(it.id, ex.id, 'sku', e.target.value)}
+                          placeholder="additional SKU"
+                          className="w-full border border-gray-300 rounded px-2 py-1 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        />
+                      </td>
+                      <td className="px-3 py-1">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={ex.qty}
+                          onChange={e => setExtra(it.id, ex.id, 'qty', e.target.value.replace(/[^0-9]/g, ''))}
+                          placeholder="1"
+                          className="w-16 border border-gray-300 rounded px-2 py-1 text-sm text-center focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        />
+                      </td>
+                      <td className="px-3 py-1" />
+                      <td className="px-3 py-1 text-center">
+                        <button
+                          onClick={() => removeExtra(it.id, ex.id)}
+                          className="text-gray-400 hover:text-red-500 transition font-bold text-lg leading-none"
+                          title="Remove this SKU line"
+                        >
+                          &times;
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                  </React.Fragment>
                 ))}
               </tbody>
             </table>
