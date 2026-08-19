@@ -40,7 +40,7 @@
     ],
     "extraResources": [
       {
-        "from": "../../Label Printer/release/win-unpacked",
+        "from": "../Label Printer/release/win-unpacked",
         "to": "Labelwright"
       }
     ],
