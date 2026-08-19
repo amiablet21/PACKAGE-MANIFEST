@@ -132,6 +132,19 @@ export default function InsuranceTab({ addToast }) {
     return Number.isFinite(n) ? n : NaN
   }
 
+  // Qty from the PO export. A blank or unparsable cell falls back to 1 so a
+  // line is never silently dropped; a missing Qty *column* is a different
+  // problem and gets surfaced as a warning instead of quietly reading as 1.
+  const parseQty = (v) => {
+    const n = parseInt(String(v).replace(/[^0-9]/g, ''), 10)
+    return Number.isFinite(n) && n > 0 ? n : 1
+  }
+
+  // Sums of cost x qty land on values like 599.9700000000001 — round to cents.
+  const money = (n) => Math.round(n * 100) / 100
+
+  const hasQtyCol = poRows.length > 0 && keyMap['qty'] !== undefined
+
   // InsureShield SmartUpload requires US-format dates (MM/DD/YYYY). PO exports
   // ship dates as ISO "YYYY-MM-DD" strings, but handle Excel date serials and
   // Date objects too in case a future export stores them differently.
@@ -154,23 +167,73 @@ export default function InsuranceTab({ addToast }) {
     return isNaN(d) ? s : mmddyyyy(d.getFullYear(), d.getMonth() + 1, d.getDate())
   }
 
-  // Rows that pass the price filter (Item Cost > threshold).
+  // One insured shipment per tracking number.
+  //
+  // A PO export is one row per *line item*, so a customer who buys 2 different
+  // products ships on a single tracking number spread across 2 rows. Insurance
+  // covers the package, not the line, so those rows collapse into one entry
+  // whose insured value is the sum of (Item Cost x Qty) over every line.
+  // Line items that can't be insured — counted, not silently dropped. A PO
+  // export is a snapshot of the whole book: canceled orders shouldn't be
+  // insured at all, and orders that haven't shipped yet have no tracking number
+  // (Walmart fills it in on shipment, and it's the field InsureShield keys on).
+  // Those reappear in a later export once they ship.
+  const skipped = useMemo(() => {
+    let canceled = 0, unshipped = 0
+    poRows.forEach(r => {
+      if (norm(pick(r, keyMap, ['Status'])) === 'canceled') canceled++
+      else if (!String(pick(r, keyMap, ['Tracking Number']) ?? '').trim()) unshipped++
+    })
+    return { canceled, unshipped }
+  }, [poRows, keyMap, pick])
+
+  const shipments = useMemo(() => {
+    const map = new Map()
+    poRows.forEach(r => {
+      if (norm(pick(r, keyMap, ['Status'])) === 'canceled') return
+      const tracking = String(pick(r, keyMap, ['Tracking Number']) ?? '').trim()
+      if (!tracking) return
+      const key = `T:${tracking.toUpperCase()}`
+      const cost = parseCost(pick(r, keyMap, ['Item Cost']))
+      const qty = parseQty(pick(r, keyMap, ['Qty']))
+      const ext = Number.isFinite(cost) ? cost * qty : 0
+
+      let g = map.get(key)
+      if (g) {
+        g.value += ext
+        g.units += qty
+        g.lines += 1
+      } else {
+        // The first row of a shipment supplies the fields shared by all its
+        // lines: consignee, address, carrier, ship date.
+        g = { key, tracking, first: r, value: ext, units: qty, lines: 1,
+              refs1: new Set(), refs2: new Set() }
+        map.set(key, g)
+      }
+
+      const po = String(pick(r, keyMap, ['PO#']) ?? '').trim()
+      const ord = String(pick(r, keyMap, ['Order#']) ?? '').trim()
+      if (po) g.refs1.add(po)
+      if (ord) g.refs2.add(ord)
+    })
+    return Array.from(map.values(), s => ({ ...s, value: money(s.value) }))
+  }, [poRows, keyMap, pick])
+
+  // The threshold applies to the shipment total, not a single line — a $600
+  // box of three $200 items is a $600 loss if it goes missing.
   const filtered = useMemo(() => {
     const t = threshold === '' ? 0 : Number(threshold)
-    return poRows.filter(r => {
-      const cost = parseCost(pick(r, keyMap, ['Item Cost']))
-      return Number.isFinite(cost) && cost > t
-    })
-  }, [poRows, threshold, keyMap, pick])
+    return shipments.filter(s => s.value > t)
+  }, [shipments, threshold])
 
-  const buildRow = useCallback((r) => {
-    const g = (cands) => pick(r, keyMap, cands)
+  const buildRow = useCallback((s) => {
+    const g = (cands) => pick(s.first, keyMap, cands)
     return [
-      g(['Tracking Number']),                 // TRACKINGNUMBER
+      s.tracking,                             // TRACKINGNUMBER
       g(['Carrier']),                         // TRANSPORTATIONCARRIER
       fmtDate(g(['Ship By'])),                // SHIPDATE (MM/DD/YYYY)
       serviceLevel,                           // SERVICELEVEL (InsureShield mode)
-      parseCost(g(['Item Cost'])),            // INSUREDVALUE
+      s.value,                                // INSUREDVALUE (sum of cost x qty)
       g(['Customer Name']),                   // CONSIGNEE
       g(['Ship to Address 1']),               // SHIPTOADDRESSLINE1
       g(['City']),                            // SHIPTOCITY
@@ -182,14 +245,14 @@ export default function InsuranceTab({ addToast }) {
       wh.state,                               // SHIPFROMSTATE
       wh.zip,                                 // SHIPFROMZIP
       wh.country,                             // SHIPFROMCOUNTRY
-      g(['PO#']),                             // REF1
-      g(['Order#']),                          // REF2
+      Array.from(s.refs1).join(' / '),        // REF1 — PO#(s) on this shipment
+      Array.from(s.refs2).join(' / '),        // REF2 — Order#(s) on this shipment
     ]
   }, [pick, keyMap, wh, serviceLevel])
 
   const handleDownload = useCallback(() => {
     if (!filtered.length) {
-      addToast('Nothing to export — no items above the price threshold', 'warning')
+      addToast('Nothing to export — no shipments above the price threshold', 'warning')
       return
     }
     const aoa = [TEMPLATE_HEADERS, ...filtered.map(buildRow)]
@@ -198,7 +261,7 @@ export default function InsuranceTab({ addToast }) {
     XLSX.utils.book_append_sheet(wb, ws, 'Sheet1')
     const stamp = new Date().toISOString().slice(0, 10)
     XLSX.writeFile(wb, `SmartUpload_${stamp}.xlsx`)
-    addToast(`Exported ${filtered.length} item(s) to SmartUpload`, 'success')
+    addToast(`Exported ${filtered.length} shipment(s) to SmartUpload`, 'success')
   }, [filtered, buildRow, addToast])
 
   const clearFile = useCallback(() => {
@@ -207,7 +270,8 @@ export default function InsuranceTab({ addToast }) {
     if (fileRef.current) fileRef.current.value = ''
   }, [])
 
-  const totalCount = poRows.length
+  const totalCount = poRows.length              // PO line items
+  const shipCount = shipments.length            // distinct packages
   const passCount = filtered.length
   const t = threshold === '' ? 0 : Number(threshold)
 
@@ -244,7 +308,23 @@ export default function InsuranceTab({ addToast }) {
         />
         {fileName && (
           <p className="text-sm text-gray-500 mt-2">
-            Loaded <span className="font-semibold text-gray-700">{fileName}</span> — {totalCount} row(s)
+            Loaded <span className="font-semibold text-gray-700">{fileName}</span> — {totalCount} line
+            item(s) → <span className="font-semibold text-gray-700">{shipCount}</span> insurable shipment(s)
+          </p>
+        )}
+        {poRows.length > 0 && !hasQtyCol && (
+          <p className="text-sm text-red-600 mt-2">
+            No <span className="font-semibold">Qty</span> column in this file — every line is being
+            valued as a single unit. Check that this is the full PO export.
+          </p>
+        )}
+        {(skipped.unshipped > 0 || skipped.canceled > 0) && (
+          <p className="text-sm text-amber-600 mt-1">
+            Excluded{' '}
+            {skipped.unshipped > 0 && <>{skipped.unshipped} line(s) with no tracking number yet</>}
+            {skipped.unshipped > 0 && skipped.canceled > 0 && ' and '}
+            {skipped.canceled > 0 && <>{skipped.canceled} canceled line(s)</>}
+            .
           </p>
         )}
       </div>
@@ -252,7 +332,7 @@ export default function InsuranceTab({ addToast }) {
       {/* Step 2 — price threshold */}
       <div className="bg-white border border-gray-200 rounded-lg p-5 mb-4 shadow-sm">
         <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wider mb-2">
-          2 · Insure only items priced over (Item Cost / column AB)
+          2 · Insure only shipments worth over (Item Cost x Qty, summed per tracking #)
         </label>
         <div className="flex items-center gap-3">
           <span className="text-gray-500 text-lg font-semibold">$</span>
@@ -266,7 +346,7 @@ export default function InsuranceTab({ addToast }) {
           />
           {totalCount > 0 && (
             <span className="text-sm text-gray-500">
-              <span className="font-bold text-blue-600">{passCount}</span> of {totalCount} item(s) are over ${t}
+              <span className="font-bold text-blue-600">{passCount}</span> of {shipCount} shipment(s) are over ${t}
             </span>
           )}
         </div>
@@ -334,7 +414,44 @@ export default function InsuranceTab({ addToast }) {
         </div>
       </div>
 
-      {/* Step 4 — download */}
+      {/* Step 5 — preview: one row per shipment, exactly what gets exported */}
+      {passCount > 0 && (
+        <div className="bg-white border border-gray-200 rounded-lg p-5 mb-4 shadow-sm">
+          <label className="block text-xs font-semibold text-gray-500 uppercase tracking-wider mb-3">
+            5 · Preview — one row per tracking number
+          </label>
+          <div className="overflow-auto max-h-72 border border-gray-200 rounded-md">
+            <table className="w-full text-sm">
+              <thead className="bg-gray-50 sticky top-0">
+                <tr className="text-gray-500 text-xs uppercase tracking-wider">
+                  <th className="px-3 py-2 text-left">Tracking</th>
+                  <th className="px-3 py-2 text-left">Consignee</th>
+                  <th className="px-3 py-2 text-right">Lines</th>
+                  <th className="px-3 py-2 text-right">Units</th>
+                  <th className="px-3 py-2 text-right">Insured value</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filtered.map(s => (
+                  <tr key={s.key} className="border-t border-gray-100">
+                    <td className="px-3 py-1.5 font-mono text-xs text-gray-700">{s.tracking}</td>
+                    <td className="px-3 py-1.5 text-gray-700">
+                      {pick(s.first, keyMap, ['Customer Name'])}
+                    </td>
+                    <td className="px-3 py-1.5 text-right text-gray-500">{s.lines}</td>
+                    <td className="px-3 py-1.5 text-right text-gray-500">{s.units}</td>
+                    <td className="px-3 py-1.5 text-right font-semibold text-gray-800">
+                      ${s.value.toFixed(2)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Step 6 — download */}
       <div className="mt-6 flex justify-end items-center gap-3 border-t border-gray-200 pt-4">
         <button
           onClick={handleDownload}
@@ -342,7 +459,7 @@ export default function InsuranceTab({ addToast }) {
           title={passCount === 0 ? 'Upload a file and set a threshold first' : 'Download the completed SmartUpload file'}
           className="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 transition text-sm font-semibold disabled:bg-gray-300 disabled:cursor-not-allowed disabled:hover:bg-gray-300"
         >
-          Download SmartUpload ({passCount})
+          Download SmartUpload ({passCount} shipment{passCount === 1 ? '' : 's'})
         </button>
       </div>
     </>
