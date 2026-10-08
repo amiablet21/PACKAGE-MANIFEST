@@ -54,12 +54,17 @@ const US_STATES = new Set([
 // the UPS batch file has no ship-from columns, so this is documentation/parity
 // only and is never written to the CSV.
 const DEFAULT_WAREHOUSE = {
-  address: '1275 Bloomfield Ave, BULDG 7, UNIT 42',
-  city: 'Fairfield',
+  address: '324 Ringwood Ave',
+  city: 'Pompton Lakes',
   state: 'NJ',
-  zip: '07004',
+  zip: '07442',
   country: 'USA',
 }
+
+// The previous Fairfield warehouse. Editing any ship-from field saves all of
+// them, so machines that ever touched this section still hold the old address
+// in localStorage; a saved copy of it is treated as stale and replaced above.
+const OLD_WAREHOUSE_ADDRESS = '1275 Bloomfield Ave, BULDG 7, UNIT 42'
 
 // Service-level modes for step 3.
 const SERVICE_MODES = [
@@ -102,12 +107,15 @@ export default function UpsBatchTab({ addToast }) {
   const [serviceMode, setServiceMode] = useState(
     SERVICE_MODES.some(m => m.value === saved.serviceMode) ? saved.serviceMode : 'force02'
   )
-  const [wh, setWh] = useState({
-    address: saved.whAddress || DEFAULT_WAREHOUSE.address,
-    city: saved.whCity || DEFAULT_WAREHOUSE.city,
-    state: saved.whState || DEFAULT_WAREHOUSE.state,
-    zip: saved.whZip || DEFAULT_WAREHOUSE.zip,
-    country: saved.whCountry || DEFAULT_WAREHOUSE.country,
+  const [wh, setWh] = useState(() => {
+    const stale = saved.whAddress === OLD_WAREHOUSE_ADDRESS
+    return {
+      address: (!stale && saved.whAddress) || DEFAULT_WAREHOUSE.address,
+      city: (!stale && saved.whCity) || DEFAULT_WAREHOUSE.city,
+      state: (!stale && saved.whState) || DEFAULT_WAREHOUSE.state,
+      zip: (!stale && saved.whZip) || DEFAULT_WAREHOUSE.zip,
+      country: (!stale && saved.whCountry) || DEFAULT_WAREHOUSE.country,
+    }
   })
   // Attached PO files ({ name, count }). Multiple files accumulate into poRows
   // so a shipment can be assembled from several partial exports.

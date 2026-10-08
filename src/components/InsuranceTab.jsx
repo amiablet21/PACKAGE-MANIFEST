@@ -26,12 +26,17 @@ const US_STATES = new Set([
 // Our single warehouse — pre-filled on every load so the ship-from is ready
 // to go. A saved value (if the user edits a field) still overrides these.
 const DEFAULT_WAREHOUSE = {
-  address: '1275 Bloomfield Ave, BULDG 7, UNIT 42',
-  city: 'Fairfield',
+  address: '324 Ringwood Ave',
+  city: 'Pompton Lakes',
   state: 'NJ',
-  zip: '07004',
+  zip: '07442',
   country: 'USA',
 }
+
+// The previous Fairfield warehouse. Editing any ship-from field saves all of
+// them, so machines that ever touched this section still hold the old address
+// in localStorage; a saved copy of it is treated as stale and replaced above.
+const OLD_WAREHOUSE_ADDRESS = '1275 Bloomfield Ave, BULDG 7, UNIT 42'
 
 // InsureShield Service Level codes — the upload expects these 3-letter codes,
 // not the on-screen label.
@@ -54,12 +59,15 @@ export default function InsuranceTab({ addToast }) {
   const [serviceLevel, setServiceLevel] = useState(
     SERVICE_LEVELS.some(s => s.code === saved.serviceLevel) ? saved.serviceLevel : 'SMP'
   )
-  const [wh, setWh] = useState({
-    address: saved.whAddress || DEFAULT_WAREHOUSE.address,
-    city: saved.whCity || DEFAULT_WAREHOUSE.city,
-    state: saved.whState || DEFAULT_WAREHOUSE.state,
-    zip: saved.whZip || DEFAULT_WAREHOUSE.zip,
-    country: saved.whCountry || DEFAULT_WAREHOUSE.country,
+  const [wh, setWh] = useState(() => {
+    const stale = saved.whAddress === OLD_WAREHOUSE_ADDRESS
+    return {
+      address: (!stale && saved.whAddress) || DEFAULT_WAREHOUSE.address,
+      city: (!stale && saved.whCity) || DEFAULT_WAREHOUSE.city,
+      state: (!stale && saved.whState) || DEFAULT_WAREHOUSE.state,
+      zip: (!stale && saved.whZip) || DEFAULT_WAREHOUSE.zip,
+      country: (!stale && saved.whCountry) || DEFAULT_WAREHOUSE.country,
+    }
   })
   const [fileName, setFileName] = useState('')
   const [poRows, setPoRows] = useState([])      // array of {header: value}
