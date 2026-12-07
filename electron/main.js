@@ -12,6 +12,15 @@ const { spawn } = require('child_process')
 //   4. The portable build inside a "Label Printer" folder in the user's home
 // Using os.homedir() keeps this working regardless of the Windows username.
 function findLabelPrinter() {
+  if (process.platform === 'darwin') {
+    // macOS: Labelwright is not bundled; look for an installed .app.
+    const candidates = [
+      process.env.LABELWRIGHT_PATH,
+      '/Applications/Labelwright.app',
+      path.join(os.homedir(), 'Applications', 'Labelwright.app'),
+    ].filter(Boolean)
+    return candidates.find((p) => fs.existsSync(p)) || null
+  }
   const candidates = [
     process.env.LABELWRIGHT_PATH,
     app.isPackaged ? path.join(process.resourcesPath, 'Labelwright', 'Labelwright.exe') : null,
@@ -28,11 +37,15 @@ ipcMain.handle('launch-label-printer', async () => {
   if (!exe) {
     return {
       ok: false,
-      error: 'Could not find Label Printer (Labelwright). Expected it in your "Label Printer" folder or installed under AppData.',
+      error: process.platform === 'darwin'
+        ? 'Could not find Label Printer (Labelwright). Install Labelwright.app in your Applications folder.'
+        : 'Could not find Label Printer (Labelwright). Expected it in your "Label Printer" folder or installed under AppData.',
     }
   }
   try {
-    const child = spawn(exe, [], {
+    // A macOS .app bundle is a folder; launch it through `open`.
+    const isApp = exe.endsWith('.app')
+    const child = spawn(isApp ? 'open' : exe, isApp ? ['-a', exe] : [], {
       detached: true,
       stdio: 'ignore',
       cwd: path.dirname(exe),
@@ -84,9 +97,10 @@ function createWindow() {
 
   win.webContents.setZoomFactor(0.85)
 
-  // Zoom controls: Ctrl+= zoom in, Ctrl+- zoom out, Ctrl+0 reset
+  // Zoom controls: Ctrl+= zoom in, Ctrl+- zoom out, Ctrl+0 reset (Cmd on macOS)
   win.webContents.on('before-input-event', (event, input) => {
-    if (input.control && !input.alt && !input.shift) {
+    const mod = process.platform === 'darwin' ? input.meta : input.control
+    if (mod && !input.alt && !input.shift) {
       const currentZoom = win.webContents.getZoomFactor()
       if (input.key === '=' || input.key === '+') {
         win.webContents.setZoomFactor(Math.min(currentZoom + 0.05, 1.5))

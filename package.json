@@ -23,6 +23,12 @@
             "x64"
           ]
         }
+      ],
+      "extraResources": [
+        {
+          "from": "../Label Printer/release/win-unpacked",
+          "to": "Labelwright"
+        }
       ]
     },
     "nsis": {
@@ -32,17 +38,28 @@
       "createStartMenuShortcut": true,
       "shortcutName": "Manifest"
     },
+    "mac": {
+      "icon": "public/icon.png",
+      "category": "public.app-category.business",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        }
+      ],
+      "identity": "-"
+    },
+    "dmg": {
+      "title": "Manifest ${version}",
+      "artifactName": "Manifest-${version}-mac.dmg"
+    },
     "files": [
       "dist/**/*",
       "electron/**/*",
       "node_modules/**/*",
       "package.json"
-    ],
-    "extraResources": [
-      {
-        "from": "../Label Printer/release/win-unpacked",
-        "to": "Labelwright"
-      }
     ],
     "directories": {
       "output": "release"
