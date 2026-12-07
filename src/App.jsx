@@ -47,12 +47,13 @@ const makeRow = (tracking = '', description = '', scanned = false) => ({
   scanned,
 })
 
-// FedEx Ground "96" barcodes scan as a long numeric string (e.g. 34 digits)
-// whose trailing 12 digits are the human-readable tracking number. We only
-// receive Ground, so strip the leading routing prefix down to those 12 digits.
+// FedEx label barcodes scan as a long numeric string whose trailing 12 digits
+// are the human-readable tracking number. Ground "96" barcodes come in a few
+// lengths; the standard 34-digit FedEx barcode can start with other digits
+// (e.g. "1027…553924213303"). Strip the routing prefix down to those 12 digits.
 const normalizeTracking = (raw) => {
   const v = String(raw).trim()
-  if (/^\d+$/.test(v) && v.startsWith('96') && v.length > 15) {
+  if (/^\d+$/.test(v) && (v.length === 34 || (v.startsWith('96') && v.length > 15))) {
     return v.slice(-12)
   }
   return v
