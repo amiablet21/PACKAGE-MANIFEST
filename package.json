@@ -9,7 +9,8 @@
     "vite": "vite",
     "build": "vite build",
     "electron:build": "npm run build && electron-builder",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "dist:mac": "bash scripts/build-mac.sh"
   },
   "build": {
     "appId": "com.manifest.app",
@@ -49,7 +50,7 @@
           ]
         }
       ],
-      "identity": "-"
+      "identity": null
     },
     "dmg": {
       "title": "Manifest ${version}",
