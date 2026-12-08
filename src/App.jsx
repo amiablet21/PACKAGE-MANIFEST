@@ -9,6 +9,7 @@ import InsuranceTab from './components/InsuranceTab'
 import UpsBatchTab from './components/UpsBatchTab'
 import DropshipTab from './components/DropshipTab'
 import SerialScan from './components/SerialScan'
+import UpdateButton from './components/UpdateButton'
 import { printManifest } from './utils/printManifest'
 
 // Central Make.com webhook — baked into the app so users never see it.
@@ -461,6 +462,9 @@ export default function App() {
       <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 no-print">
         {toasts.map(t => <Toast key={t.id} toast={t} />)}
       </div>
+
+      {/* Update button (bottom-left) */}
+      <UpdateButton />
 
       {/* Settings panel */}
       {showSettings && (

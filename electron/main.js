@@ -3,6 +3,9 @@ const path = require('path')
 const os = require('os')
 const fs = require('fs')
 const { spawn } = require('child_process')
+const updater = require('./updater')
+
+updater.register()
 
 // Locate the Labelwright ("Label Printer") executable. Checks, in order:
 //   1. LABELWRIGHT_PATH env var (explicit override)

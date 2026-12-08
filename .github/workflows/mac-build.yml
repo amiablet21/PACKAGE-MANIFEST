@@ -2,7 +2,8 @@ name: macOS DMG
 
 # Builds the universal, ad-hoc signed DMG (same as `npm run dist:mac`).
 # Runs on version tags and from the Actions tab. On a tag, the DMG is
-# attached to the GitHub release for that tag if the release exists.
+# attached to the GitHub release for that tag, creating the release if needed.
+# The in-app Update button installs from the latest release's DMG.
 
 on:
   workflow_dispatch:
@@ -33,8 +34,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" release/*.dmg --clobber
-          else
-            echo "No release for $GITHUB_REF_NAME yet; DMG is in the run's artifacts."
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --title "Manifest $GITHUB_REF_NAME" --generate-notes
           fi
+          gh release upload "$GITHUB_REF_NAME" release/*.dmg --clobber
